@@ -22,8 +22,16 @@ export const KEYWORD_SHORTLIST_SIZE = 12;
 export const KEYWORD_CLIENT_PICKS = 6;
 export const KEYWORD_RANK_DEPTH = 20; // Google Places results looked at
 export const KEYWORD_BIAS_RADIUS_M = 3000;
-// Rough cost of one Google Places text search (Text Search Pro fields), in ₹.
-export const PLACES_SEARCH_INR = 3;
+// Google Maps (Places API New) list prices on the India price list, in ₹ at
+// USD_TO_INR, before Google's free monthly allowance (7,000 of each on the
+// India list, shared with every other feature that uses Places):
+//   text search with rating/review fields (Enterprise): $10.50 per 1,000
+//   place details with rating/review fields (Enterprise): $6.00 per 1,000
+//   text search returning place ids only: free, unlimited
+// Rank checks search with ids only and look up details just for the
+// businesses that show in a top 3, so most of a run's searches are free.
+export const PLACES_TEXT_SEARCH_INR = 0.92;
+export const PLACES_DETAILS_INR = 0.53;
 // Google Ads reports tiny volumes as 10: treat ≤ this as "too few to measure".
 export const KEYWORD_TINY_VOLUME = 10;
 
@@ -224,7 +232,9 @@ export const KEYWORD_RUN_STATUS_LABEL: Record<KeywordRunStatus, string> = {
 export interface KeywordRunCost {
   lines: AiCostLine[];
   usd: number;
-  placesCalls: number;
+  placesCalls: number; // paid text searches (rating/review fields)
+  placesDetails?: number; // paid place details lookups
+  placesFree?: number; // id-only searches (free)
   adsCalls: number;
 }
 
@@ -253,7 +263,12 @@ export interface KeywordRun {
 }
 
 export function emptyRunCost(): KeywordRunCost {
-  return { lines: [], usd: 0, placesCalls: 0, adsCalls: 0 };
+  return { lines: [], usd: 0, placesCalls: 0, placesDetails: 0, placesFree: 0, adsCalls: 0 };
+}
+
+// What the run's Google Maps calls cost at list price, before the free allowance.
+export function placesListInr(c: KeywordRunCost): number {
+  return c.placesCalls * PLACES_TEXT_SEARCH_INR + (c.placesDetails ?? 0) * PLACES_DETAILS_INR;
 }
 
 export function normalizeKeyword(k: string): string {
