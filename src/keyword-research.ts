@@ -216,8 +216,9 @@ export type KeywordRunStatus =
   | "analysing" // GBP snapshot + Claude analysis running
   | "picking" // team ticks keywords
   | "validating" // Ads + Places checks running
-  | "validated" // numbers in; next: shortlist (phase 2)
-  | "done" // client's picks saved as target keywords (phase 2)
+  | "validated" // numbers in; next: shortlist
+  | "shortlisted" // 10–12 sent to the client; waiting for their picks
+  | "done" // client's picks saved as target keywords
   | "failed";
 
 export const KEYWORD_RUN_STATUS_LABEL: Record<KeywordRunStatus, string> = {
@@ -225,6 +226,7 @@ export const KEYWORD_RUN_STATUS_LABEL: Record<KeywordRunStatus, string> = {
   picking: "Pick keywords",
   validating: "Checking numbers",
   validated: "Numbers ready",
+  shortlisted: "Shortlist sent",
   done: "Done",
   failed: "Failed",
 };
@@ -260,7 +262,30 @@ export interface KeywordRun {
   updatedAt: Date;
   analysedAt?: Date | null;
   validatedAt?: Date | null;
+
+  // Step 6: the 10–12 keywords sent to the client, then their 5–6 picks.
+  shortlist?: string[];
+  shortlistedAt?: Date | null;
+  shortlistedBy?: string | null;
+  picks?: string[];
+  clientNote?: string | null;
+  pickedAt?: Date | null;
+  pickedBy?: string | null;
+
+  // Step 7: the Google description written from the picks.
+  description?: KeywordDescription | null;
 }
+
+export interface KeywordDescription {
+  text: string; // the latest draft or edit
+  draftedAt?: Date | null;
+  publishedText?: string | null; // what went to Google
+  publishedAt?: Date | null;
+  publishedBy?: string | null;
+}
+
+// Google's limit for a Business Profile description.
+export const GBP_DESCRIPTION_MAX = 750;
 
 export function emptyRunCost(): KeywordRunCost {
   return { lines: [], usd: 0, placesCalls: 0, placesDetails: 0, placesFree: 0, adsCalls: 0 };
@@ -333,6 +358,82 @@ export function opportunity(
   return { score, reason: parts.join(", ") };
 }
 
+// ---------------------------------------------------------------- shortlist
+
+// Already in the top 3 on Google Maps: won, keep it and protect it.
+export function isWon(c: Pick<KeywordCandidate, "places">): boolean {
+  const r = c.places?.rank;
+  return r != null && r <= 3;
+}
+
+export type KeywordBucket = "won" | "close" | "stretch";
+
+export const KEYWORD_BUCKET_LABEL: Record<KeywordBucket, string> = {
+  won: "Won, keep",
+  close: "Close, push",
+  stretch: "Stretch",
+};
+
+export function bucketOf(c: Pick<KeywordCandidate, "places">): KeywordBucket | null {
+  if (!c.places) return null;
+  const r = c.places.rank;
+  if (r != null && r <= 3) return "won";
+  if (r != null && r <= 10) return "close";
+  return "stretch";
+}
+
+// How much a keyword is searched: the exact phrase, else the city-wide head term.
+function demandOf(c: KeywordCandidate): number {
+  return keywordVolume(c) ?? (headVolume(c) != null ? headVolume(c)! * AREA_SHARE_OF_CITY : 0);
+}
+
+// The suggested list for the client: 3–4 already won (most searched first),
+// 3–4 close ones and 2–3 stretch ones (best opportunity first), then the
+// best of the rest up to `size`, with no more than 3 of one intent.
+export function suggestShortlist(candidates: KeywordCandidate[], size = KEYWORD_SHORTLIST_SIZE): string[] {
+  const pool = candidates.filter((c) => c.ticked && c.places);
+  const byScore = (a: KeywordCandidate, b: KeywordCandidate) => (b.score ?? 0) - (a.score ?? 0);
+  const won = pool.filter((c) => bucketOf(c) === "won").sort((a, b) => demandOf(b) - demandOf(a));
+  const close = pool.filter((c) => bucketOf(c) === "close").sort(byScore);
+  const stretch = pool.filter((c) => bucketOf(c) === "stretch").sort(byScore);
+
+  const out: KeywordCandidate[] = [];
+  const perIntent = new Map<KeywordIntent, number>();
+  const take = (list: KeywordCandidate[], n: number, maxPerIntent = 3) => {
+    for (const c of list) {
+      if (n <= 0 || out.length >= size) return;
+      if (out.includes(c) || (perIntent.get(c.intent) ?? 0) >= maxPerIntent) continue;
+      out.push(c);
+      perIntent.set(c.intent, (perIntent.get(c.intent) ?? 0) + 1);
+      n--;
+    }
+  };
+  take(won, 4);
+  take(close, 4);
+  take(stretch, 3);
+  take([...pool].sort(byScore), size, 3);
+  take([...pool].sort(byScore), size, 99); // a small list: fill regardless of intent
+  return out.map((c) => c.keyword);
+}
+
+// The shortlist as a WhatsApp message for the client.
+export function shortlistMessage(name: string, keywords: string[], candidates: KeywordCandidate[]): string {
+  const byKey = new Map(candidates.map((c) => [normalizeKeyword(c.keyword), c]));
+  const lines = keywords.map((k, i) => {
+    const c = byKey.get(normalizeKeyword(k));
+    const r = c?.places?.rank;
+    const where = r == null ? "" : r <= 3 ? ` (you're #${r} already)` : ` (now #${r})`;
+    return `${i + 1}. ${k}${where}`;
+  });
+  return [
+    `Hi! Here are the Google search keywords we recommend for ${name || "your restaurant"}, based on your menu, how people find you on Google today and how many people search for each:`,
+    "",
+    ...lines,
+    "",
+    `Please pick the ${KEYWORD_CLIENT_PICKS - 1}–${KEYWORD_CLIENT_PICKS} that matter most to you (just reply with the numbers). We'll build your Google profile around them.`,
+  ].join("\n");
+}
+
 // ---------------------------------------------------------------- callables
 
 export interface LocationRequest {
@@ -364,6 +465,33 @@ export interface SaveCandidatesRequest {
   runId: string;
   // full replacement of ticks, team additions and manual volumes
   candidates: Pick<KeywordCandidate, "keyword" | "intent" | "ticked" | "source" | "manualVolume" | "reason">[];
+}
+
+export interface SaveShortlistRequest {
+  locationId: string;
+  runId: string;
+  keywords: string[];
+}
+
+export interface SavePicksRequest {
+  locationId: string;
+  runId: string;
+  picks: string[];
+  clientNote?: string;
+}
+
+export interface SaveDescriptionRequest {
+  locationId: string;
+  runId: string;
+  text: string;
+  publish: boolean; // also write it to the Google profile
+}
+
+export interface CategoryAppliedRequest {
+  locationId: string;
+  runId: string;
+  index: number; // in audit.categories
+  applied: boolean;
 }
 
 export interface SetGeoRequest {

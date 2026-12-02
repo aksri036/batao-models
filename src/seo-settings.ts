@@ -28,6 +28,8 @@ export interface SuggestedKeyword {
   rationale: string;
 }
 
+// Deprecated: the old one-click research (removed Dec 2026). Kept so older
+// seo-settings docs still type-check; new research lives in keyword-research.ts.
 export interface KeywordResearch {
   actualKeywords: ActualKeyword[];
   suggestedKeywords: SuggestedKeyword[];
