@@ -165,6 +165,12 @@ export interface ContentMenuBase {
   itemCount: number;
   uploadedBy: string;
   model?: string | null;
+  // sha256 of the uploaded file: the same file isn't read twice for a
+  // location, and a revived Insta Menu can reuse this reading instead of
+  // sending the same PDF to Claude again.
+  fileSha256?: string | null;
+  // What reading it with Claude cost, in US$ (all parts together).
+  costUsd?: number | null;
 }
 
 export type ContentMenu = ContentMenuBase & {

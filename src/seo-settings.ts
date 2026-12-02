@@ -1,3 +1,5 @@
+import type { AdsGeoTarget, BusinessFacts } from "./keyword-research";
+
 // Lightweight, frontend-only heuristic for labeling purposes — mirrors the
 // restaurant substrings the backend's detectCategory() uses (profile-audit.ts)
 // closely enough for a UI label, without duplicating its full category logic.
@@ -58,6 +60,10 @@ export interface SeoSettings {
   // unset, so existing locations see no behavior change.
   postCtaOptions?: Array<{ actionType: string; url?: string }>;
   keywordResearch?: KeywordResearch;
+  // Keyword research (keyword-research.ts): what the business is, from its
+  // menus, and the Google Ads location search volumes are measured for.
+  businessFacts?: BusinessFacts;
+  adsGeoTarget?: AdsGeoTarget;
   targetKeywords?: string[];
   sellerSuggestedKeywords?: string[];
   usage?: Record<string, number>;
