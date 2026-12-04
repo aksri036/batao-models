@@ -1,7 +1,7 @@
 // Sales Desk: Batao's own sales funnel (selling Batao to restaurants).
 // Marketing imports leads into a common pool; the first real action by a
-// salesperson claims a lead and they own it through pitch → demo →
-// negotiation → won/lost unless a manager reassigns it.
+// salesperson claims a lead and they own it through pitch → demo booked →
+// demo done → won/lost unless a manager reassigns it.
 //
 //   admin-data/sales-desk/leads/{phoneDigits}   one doc per lead (id = 91XXXXXXXXXX)
 //   admin-data/sales-desk/activities/{id}       append-only timeline + learning data
@@ -11,6 +11,10 @@
 //
 // Stage (lead.stage), outcome (activity.outcome) and next action
 // (lead.nextAction) are deliberately separate fields.
+//
+// Stage keys predate the labels: "demo" is shown as Demo booked (a demo is
+// set up, not held yet) and "negotiation" as Demo done (the demo was held and
+// the deal is being closed). The keys stay so history and config carry over.
 
 export type SalesStage = "new" | "pitch" | "demo" | "negotiation" | "won" | "lost";
 
@@ -20,14 +24,25 @@ export const SALES_OPEN_STAGES: SalesStage[] = ["new", "pitch", "demo", "negotia
 export const SALES_STAGE_LABEL: Record<SalesStage, string> = {
   new: "New",
   pitch: "Pitch",
-  demo: "Demo",
-  negotiation: "Negotiation",
+  demo: "Demo booked",
+  negotiation: "Demo done",
   won: "Won",
   lost: "Lost",
 };
 
 export function isOpenStage(stage: SalesStage): boolean {
   return stage !== "won" && stage !== "lost";
+}
+
+// A demo was done: the lead moved forward into the Demo done stage. This is
+// what "Demos done" counts (one per lead, however the move was logged).
+export function isDemoDoneChange(a: Pick<SalesActivity, "type" | "stageFrom" | "stageTo">): boolean {
+  return (
+    a.type === "stage_change" &&
+    a.stageTo === "negotiation" &&
+    !!a.stageFrom &&
+    SALES_STAGES.indexOf(a.stageFrom) < SALES_STAGES.indexOf("negotiation")
+  );
 }
 
 export type SalesLostReason =
@@ -66,7 +81,7 @@ export const SALES_CALL_OUTCOME_LABEL: Record<SalesCallOutcome, string> = {
   callback: "Asked for callback",
   pitched: "Connected: pitched",
   demo_booked: "Connected: demo booked",
-  negotiating: "Connected: negotiating",
+  negotiating: "Demo done", // key predates the label; moves the lead to Demo done
   won: "Connected: won",
   not_interested: "Not interested",
   wrong_number: "Wrong number",
