@@ -79,6 +79,11 @@ export interface CustomerAccount {
   createdAt: Date;
   createdById: string;
   createdByName?: string;
+
+  // An outlet of a chain (admin-data/customers/chains). The chain bills,
+  // renews and gets the GBP report work for all its outlets.
+  chainId?: string;
+  chainName?: string;
 }
 
 // ---------------------------------------------------------------- tasks
@@ -179,6 +184,9 @@ export interface SupportTask {
   createdByName?: string;
   completedAt?: Date | null;
   completedById?: string | null;
+
+  // Chain work (renewals, GBP report cycles): set with accountId null.
+  chainId?: string | null;
 }
 
 // ------------------------------------------------------- recurring tickets
@@ -468,12 +476,20 @@ export const CUSTOMER_ITEM_LABEL: Record<string, string> = {
 };
 
 // Which recurring jobs an account gets.
-export function jobsForAccount(a: Pick<CustomerAccount, "plan" | "blogsOn">): RecurringJob[] {
+// A chain's outlets get no GBP report cycles of their own: the chain gets
+// one (jobsForChain).
+export function jobsForAccount(a: Pick<CustomerAccount, "plan" | "blogsOn"> & { chainId?: string | null }): RecurringJob[] {
   const jobs: RecurringJob[] = [];
   if (a.plan !== "seo") jobs.push("campaign");
-  if (a.plan !== "loyalty") jobs.push("gbp_report");
+  if (a.plan !== "loyalty" && !a.chainId) jobs.push("gbp_report");
   if (a.blogsOn) jobs.push("blog");
   return jobs;
+}
+
+// Which recurring jobs a chain gets: one GBP report cycle for all its live
+// SEO / Combined outlets.
+export function jobsForChain(outlets: Pick<CustomerAccount, "plan" | "status">[]): RecurringJob[] {
+  return outlets.some((o) => o.status === "live" && o.plan !== "loyalty") ? ["gbp_report"] : [];
 }
 
 // Whether a job's cycles follow each other on a timer. Blog cycles don't:
@@ -485,7 +501,7 @@ export function jobRunsOnSchedule(job: RecurringJob): boolean {
 }
 
 // Recurring jobs whose first cycle starts when an account goes live.
-export function scheduledJobsForAccount(a: Pick<CustomerAccount, "plan" | "blogsOn">): RecurringJob[] {
+export function scheduledJobsForAccount(a: Pick<CustomerAccount, "plan" | "blogsOn"> & { chainId?: string | null }): RecurringJob[] {
   return jobsForAccount(a).filter(jobRunsOnSchedule);
 }
 

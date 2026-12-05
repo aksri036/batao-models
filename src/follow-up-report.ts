@@ -19,6 +19,7 @@ export const FOLLOW_UP_REPORT_TYPE_LABEL: Record<FollowUpReportType, string> = {
 
 export const FOLLOW_UP_TOP_N = 10; // Google Places cut-off
 export const FOLLOW_UP_MIN_PLACES_SHOTS = 5;
+export const FOLLOW_UP_MIN_PLACES_SHOTS_CHAIN = 3; // per outlet, in a chain report
 export const FOLLOW_UP_CHATGPT_TOP_N = 3;
 export const FOLLOW_UP_MAX_SEARCH_KM = 3; // search point must be within this of the restaurant
 export const FOLLOW_UP_MAX_KEYWORD_CHECKS = 30;
@@ -142,8 +143,24 @@ export interface FollowUpLoyalty {
   campaigns: FollowUpCampaignRow[];
 }
 
+// An outlet in a chain report: its own outlet report for the same months.
+export interface FollowUpChainOutlet {
+  accountId: string;
+  name: string;
+  reportId: string | null; // null = not linked yet
+}
+
+export type FollowUpReportScope = "outlet" | "chain";
+
+// A chain report (scope "chain") does no research of its own: it has the
+// chain overview and summary text and puts its outlets' reports together.
+// accountId is empty and the research fields stay empty. An outlet report
+// linked to a chain report carries the chain's id (fewer screenshots needed).
 export interface FollowUpReport {
   id: string;
+  scope?: FollowUpReportScope; // missing = outlet
+  chainId?: string | null;
+  outlets?: FollowUpChainOutlet[]; // chain reports only
   accountId: string;
   storeId: string | null;
   locationId: string | null; // GBP location (null = no API access)
@@ -212,10 +229,18 @@ export interface StartFollowUpReportRequest {
   searchPoint?: FollowUpLatLng | null; // defaults to the restaurant
   // Picked by hand (seoReportOps-searchReportPlaces) when there's no GBP access.
   place?: { placeId: string; name: string; address: string; location: FollowUpLatLng } | null;
+  // Started from a chain report: the new outlet report is linked to it.
+  chainReportId?: string | null;
 }
 
 export interface StartFollowUpReportResult {
   reportId: string;
+}
+
+// A chain report for the last two completed months; outlets that already
+// have an outlet report for those months are linked to it.
+export interface StartChainReportRequest {
+  chainId: string;
 }
 
 export interface GenerateFollowUpPdfRequest extends FollowUpReportIdRequest {
@@ -409,8 +434,16 @@ export interface FollowUpCheck {
   blocking: boolean;
 }
 
+export const isChainReport = (r: Pick<FollowUpReport, "scope">) => r.scope === "chain";
+
+// Places screenshots an outlet report needs: fewer when it's part of a chain report.
+export function minPlacesShots(r: Pick<FollowUpReport, "scope" | "chainId">): number {
+  return r.chainId && !isChainReport(r) ? FOLLOW_UP_MIN_PLACES_SHOTS_CHAIN : FOLLOW_UP_MIN_PLACES_SHOTS;
+}
+
 export function followUpChecks(r: FollowUpReport, now: Date = new Date()): FollowUpCheck[] {
   const shots = r.placesShots ?? [];
+  const minShots = minPlacesShots(r);
   const included = (r.keywords ?? []).filter((k) => k.included);
   const brandHits = [...included.map((k) => k.query), ...shots.map((s) => s.query), ...(r.aiShots ?? []).map((s) => s.query)].filter(
     (q) => isBrandQuery(q, r.brandWords ?? []),
@@ -426,10 +459,10 @@ export function followUpChecks(r: FollowUpReport, now: Date = new Date()): Follo
     {
       key: "shots",
       label:
-        shots.length >= FOLLOW_UP_MIN_PLACES_SHOTS
+        shots.length >= minShots
           ? `${shots.length} Places screenshots`
-          : `Need ${FOLLOW_UP_MIN_PLACES_SHOTS - shots.length} more Places screenshot${FOLLOW_UP_MIN_PLACES_SHOTS - shots.length === 1 ? "" : "s"}`,
-      ok: shots.length >= FOLLOW_UP_MIN_PLACES_SHOTS,
+          : `Need ${minShots - shots.length} more Places screenshot${minShots - shots.length === 1 ? "" : "s"}`,
+      ok: shots.length >= minShots,
       blocking: true,
     },
     {
@@ -469,4 +502,104 @@ export function followUpBlockers(r: FollowUpReport, now?: Date): string[] {
   return followUpChecks(r, now)
     .filter((c) => c.blocking && !c.ok)
     .map((c) => c.label);
+}
+
+// ── Chain reports ────────────────────────────────────────────────────────────
+
+// One row of a chain report's overview table: the outlet's latest reported
+// month. Interactions are null when the outlet's report leaves them out.
+export interface FollowUpChainRow {
+  accountId: string;
+  name: string;
+  keywordsTop10: number; // included keywords ranked 1–10
+  keywordsIncluded: number;
+  bestRank: number | null;
+  month: string | null;
+  views: number | null;
+  viewsYoY: number | null;
+  searches: number | null;
+  searchesYoY: number | null;
+  interactions: number | null;
+  interactionsYoY: number | null;
+  newGuests: number | null; // loyalty outlets only
+  pointsRoi: number | null; // ₹ earned per ₹1 of rewards, when strong enough
+}
+
+export function chainOverviewRow(outlet: FollowUpChainOutlet, r: FollowUpReport): FollowUpChainRow {
+  const included = (r.keywords ?? []).filter((k) => k.included);
+  const ranks = included.map((k) => k.apiRank).filter((x): x is number => typeof x === "number" && x >= 1);
+  const months = r.gbp?.months ?? [];
+  const last = months.find((m) => m.month === r.months[r.months.length - 1]) ?? months[months.length - 1] ?? null;
+  const hidden = interactionsHidden(months);
+  const loyalty = r.type === "seo_loyalty" && r.loyalty?.eligible ? r.loyalty : null;
+  return {
+    accountId: outlet.accountId,
+    name: outlet.name,
+    keywordsTop10: ranks.filter((x) => x <= FOLLOW_UP_TOP_N).length,
+    keywordsIncluded: included.length,
+    bestRank: ranks.length ? Math.min(...ranks) : null,
+    month: last?.month ?? null,
+    views: last?.views ?? null,
+    viewsYoY: last?.viewsYoY ?? null,
+    searches: last?.searches ?? null,
+    searchesYoY: last?.searchesYoY ?? null,
+    interactions: hidden ? null : last?.interactions ?? null,
+    interactionsYoY: hidden ? null : last?.interactionsYoY ?? null,
+    newGuests: loyalty ? loyalty.newGuests : null,
+    pointsRoi: loyalty ? pointsRoi(loyalty)?.multiple ?? null : null,
+  };
+}
+
+// Totals over the outlets that have the figure (null when none has it).
+export function chainOverviewTotals(rows: FollowUpChainRow[]) {
+  const sum = (pick: (r: FollowUpChainRow) => number | null) => {
+    const v = rows.map(pick).filter((x): x is number => x != null);
+    return v.length ? v.reduce((s, x) => s + x, 0) : null;
+  };
+  return {
+    keywordsTop10: rows.reduce((s, r) => s + r.keywordsTop10, 0),
+    keywordsIncluded: rows.reduce((s, r) => s + r.keywordsIncluded, 0),
+    views: sum((r) => r.views),
+    searches: sum((r) => r.searches),
+    interactions: sum((r) => r.interactions),
+    newGuests: sum((r) => r.newGuests),
+  };
+}
+
+// Checks for a chain report: every outlet has a finished report for the same
+// months that passes its own checks, and the chain text is written.
+export function chainReportChecks(chain: FollowUpReport, outletReports: Map<string, FollowUpReport>, now: Date = new Date()): FollowUpCheck[] {
+  const checks: FollowUpCheck[] = [];
+  const outlets = chain.outlets ?? [];
+  if (!outlets.length) checks.push({ key: "outlets", label: "No outlets with SEO in this chain", ok: false, blocking: true });
+  for (const o of outlets) {
+    const r = o.reportId ? outletReports.get(o.reportId) : undefined;
+    const key = `outlet-${o.accountId}`;
+    if (!r) {
+      checks.push({ key, label: `${o.name}: no report yet`, ok: false, blocking: true });
+      continue;
+    }
+    if (r.status === "researching" || r.status === "failed") {
+      checks.push({ key, label: `${o.name}: ${r.status === "failed" ? "research failed" : "still researching"}`, ok: false, blocking: true });
+      continue;
+    }
+    if (r.months.join() !== chain.months.join()) {
+      checks.push({ key, label: `${o.name}: report is for other months`, ok: false, blocking: true });
+      continue;
+    }
+    const blockers = followUpBlockers(r, now);
+    checks.push({
+      key,
+      label: blockers.length ? `${o.name}: ${blockers.length} check${blockers.length === 1 ? "" : "s"} to fix (${blockers[0]})` : `${o.name}: report ready`,
+      ok: blockers.length === 0,
+      blocking: true,
+    });
+  }
+  checks.push({
+    key: "text",
+    label: chain.overview?.trim() && chain.summary?.trim() ? "Chain overview and summary written" : "Write the chain overview and summary",
+    ok: !!(chain.overview?.trim() && chain.summary?.trim()),
+    blocking: true,
+  });
+  return checks;
 }
