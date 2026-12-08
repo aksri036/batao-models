@@ -96,9 +96,10 @@ export interface GbpDeviceSplit {
   mapsDesktop: number;
 }
 
-// One reported month. YoY values are percentages vs the same month a year
-// earlier (null = unknown). From the API they're computed; in manual mode (no
-// GBP access) the admin types them from the GBP dashboard.
+// One reported month. The *YoY values are percentages vs the comparison month
+// (null = unknown): normally the same month a year earlier. From the API
+// they're computed; in manual mode (no GBP access) the admin types them from
+// the GBP dashboard.
 export interface FollowUpGbpMonth {
   month: string; // "2026-10"
   views: number | null;
@@ -110,6 +111,11 @@ export interface FollowUpGbpMonth {
   searchesYoY: number | null;
   searchesEdited?: boolean; // typed from the dashboard over the API figure
   topTerms: { term: string; count: number }[];
+  // The month the percentages compare with. Absent: the same month a year
+  // earlier (older reports, manual mode). A different month: the profile's
+  // first full month on Google, used when it has no full month a year
+  // earlier. null: no comparison, the profile is too new.
+  comparedTo?: string | null;
 }
 
 export interface FollowUpGbp {
@@ -312,11 +318,32 @@ export function formatYoY(pct: number | null): string {
   return `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`;
 }
 
-// Interactions rule: if either month is down year on year (or unknown), leave
-// interactions out of the whole report.
+// The month a reported month's percentages compare with (null = none).
+export function comparisonMonth(m: Pick<FollowUpGbpMonth, "month" | "comparedTo">): string | null {
+  return m.comparedTo === undefined ? shiftMonth(m.month, -12) : m.comparedTo;
+}
+
+// True when the month compares with something other than a year earlier.
+export function comparesWithFirstMonth(m: Pick<FollowUpGbpMonth, "month" | "comparedTo">): boolean {
+  const c = comparisonMonth(m);
+  return c != null && c !== shiftMonth(m.month, -12);
+}
+
+// "vs Nov 2025", "vs Dec 2025 (first full month)" or "" when there's none.
+export function comparisonText(m: Pick<FollowUpGbpMonth, "month" | "comparedTo">): string {
+  const c = comparisonMonth(m);
+  if (!c) return "";
+  return `vs ${monthLabel(c, true)}${comparesWithFirstMonth(m) ? " (first full month)" : ""}`;
+}
+
+// Interactions rule: if either month is down against its comparison month (or
+// unknown), leave interactions out of the whole report. A month with no
+// comparison (profile too new) doesn't hide them.
 export function interactionsHidden(months: FollowUpGbpMonth[]): boolean {
   if (months.length === 0) return true;
-  return months.some((m) => m.interactions == null || m.interactionsYoY == null || m.interactionsYoY < 0);
+  return months.some(
+    (m) => m.interactions == null || (m.comparedTo !== null && (m.interactionsYoY == null || m.interactionsYoY < 0)),
+  );
 }
 
 // Words that don't identify a brand on their own.
@@ -441,6 +468,12 @@ export function minPlacesShots(r: Pick<FollowUpReport, "scope" | "chainId">): nu
   return r.chainId && !isChainReport(r) ? FOLLOW_UP_MIN_PLACES_SHOTS_CHAIN : FOLLOW_UP_MIN_PLACES_SHOTS;
 }
 
+// A month's GBP figures are complete when views are in and either the change
+// is known or there's nothing to compare with.
+export function gbpMonthComplete(m: FollowUpGbpMonth): boolean {
+  return m.views != null && (m.viewsYoY != null || m.comparedTo === null);
+}
+
 export function followUpChecks(r: FollowUpReport, now: Date = new Date()): FollowUpCheck[] {
   const shots = r.placesShots ?? [];
   const minShots = minPlacesShots(r);
@@ -451,7 +484,13 @@ export function followUpChecks(r: FollowUpReport, now: Date = new Date()): Follo
   const hidden = interactionsHidden(r.gbp?.months ?? []);
   const text = `${r.overview ?? ""} ${r.summary ?? ""}`.toLowerCase();
   const chatgpt = (r.aiShots ?? []).filter((s) => s.kind === "chatgpt");
-  const gbpComplete = (r.gbp?.months ?? []).length === 2 && r.gbp.months.every((m) => m.views != null && m.viewsYoY != null);
+  const gbpMonths = r.gbp?.months ?? [];
+  const gbpComplete = gbpMonths.length === 2 && gbpMonths.every(gbpMonthComplete);
+  const gbpNote = gbpMonths.some((m) => m.comparedTo === null)
+    ? " (no comparison: profile too new)"
+    : gbpMonths.some(comparesWithFirstMonth)
+      ? " (vs first full month: no data a year earlier)"
+      : "";
   const expectedMonths = lastCompletedMonths(r.createdAt ?? now);
 
   const checks: FollowUpCheck[] = [
@@ -478,7 +517,7 @@ export function followUpChecks(r: FollowUpReport, now: Date = new Date()): Follo
       ok: chatgpt.every((s) => s.position != null && s.position >= 1 && s.position <= FOLLOW_UP_CHATGPT_TOP_N),
       blocking: true,
     },
-    { key: "gbp", label: "GBP figures for both months", ok: gbpComplete, blocking: true },
+    { key: "gbp", label: `GBP figures for both months${gbpNote}`, ok: gbpComplete, blocking: true },
     {
       key: "interactions",
       label: !hidden
@@ -521,6 +560,8 @@ export interface FollowUpChainRow {
   searchesYoY: number | null;
   interactions: number | null;
   interactionsYoY: number | null;
+  comparedTo: string | null; // what the percentages compare with (see comparisonMonth)
+  firstMonthComparison: boolean; // compared with the first full month, not a year earlier
   newGuests: number | null; // loyalty outlets only
   pointsRoi: number | null; // ₹ earned per ₹1 of rewards, when strong enough
 }
@@ -545,6 +586,8 @@ export function chainOverviewRow(outlet: FollowUpChainOutlet, r: FollowUpReport)
     searchesYoY: last?.searchesYoY ?? null,
     interactions: hidden ? null : last?.interactions ?? null,
     interactionsYoY: hidden ? null : last?.interactionsYoY ?? null,
+    comparedTo: last ? comparisonMonth(last) : null,
+    firstMonthComparison: last ? comparesWithFirstMonth(last) : false,
     newGuests: loyalty ? loyalty.newGuests : null,
     pointsRoi: loyalty ? pointsRoi(loyalty)?.multiple ?? null : null,
   };
