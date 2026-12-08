@@ -77,7 +77,12 @@ export interface ThemeSettings {
   background: BackgroundSettings;
   textColor: string;
   variant: "light" | "dark";
+  /** Body font; also the fallback for titles and subtitles. */
   fontFamily: string;
+  /** Headings (h1–h4). Unset means the body font. */
+  titleFontFamily?: string;
+  /** Subheadings (h5, h6, subtitle1/2). Unset means the body font. */
+  subtitleFontFamily?: string;
   fontSize?: "small" | "medium" | "large";
   borderRadius?: number;
   buttonStyle?: "contained" | "outlined" | "text";
