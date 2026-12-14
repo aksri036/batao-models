@@ -15,13 +15,17 @@ import { addWorkDays, istDate, istParts, snapToWorking, WorkHours } from "./desk
 // ------------------------------------------------------------- accounts
 
 // Ops Center names: engage = loyalty, discover = seo, engage_discover = combined.
-export type CustomerPlan = "loyalty" | "seo" | "combined";
+export type CustomerPlan = "loyalty" | "seo" | "combined" | "review-collector";
 
 export const CUSTOMER_PLAN_LABEL: Record<CustomerPlan, string> = {
   loyalty: "Loyalty",
   seo: "SEO",
   combined: "Combined",
+  "review-collector": "Review Collector",
 };
+
+export const planHasSeo = (plan: CustomerPlan) => plan === "seo" || plan === "combined";
+export const planHasLoyalty = (plan: CustomerPlan) => plan === "loyalty" || plan === "combined";
 
 export type CustomerBillingCycle = "monthly" | "quarterly" | "half_yearly" | "annual";
 
@@ -382,6 +386,9 @@ export type OnboardingInput = Pick<CustomerAccount, "plan" | "websiteAddOn" | "h
 const ALL: CustomerPlan[] = ["loyalty", "seo", "combined"];
 const LOYALTY: CustomerPlan[] = ["loyalty", "combined"];
 const SEO: CustomerPlan[] = ["seo", "combined"];
+const REVIEWS: CustomerPlan[] = ["review-collector"];
+
+export const REVIEW_CARDS_KEY = "review_cards";
 
 const STEP_RULES: StepRule[] = [
   { key: "logo", title: "Logo", customerStep: true, plans: ALL, dependsOn: () => [] },
@@ -404,6 +411,8 @@ const STEP_RULES: StepRule[] = [
     dependsOn: (a) => ["meta_access", "qr_design", ...(a.websiteAddOn ? ["website_design"] : [])],
   },
   { key: "petpooja", title: "Petpooja integration", plans: LOYALTY, when: (a) => a.hasPetpooja, dependsOn: () => ["store_setup"] },
+  { key: REVIEW_CARDS_KEY, title: "Review cards set up", customerStep: true, plans: REVIEWS, dependsOn: () => [] },
+  { key: "review_check", title: "First reviews check", plans: REVIEWS, dependsOn: () => [REVIEW_CARDS_KEY] },
 ];
 
 // Training waits for every other step.
@@ -413,7 +422,7 @@ export function onboardingSteps(a: OnboardingInput): OnboardingStepDef[] {
   const steps: OnboardingStepDef[] = STEP_RULES.filter((r) => r.plans.includes(a.plan) && (!r.when || r.when(a))).map(
     (r) => ({ key: r.key, title: r.title, customerStep: !!r.customerStep, dependsOn: r.dependsOn(a) }),
   );
-  if (a.plan !== "seo") {
+  if (planHasLoyalty(a.plan)) {
     steps.push({ key: TRAINING_KEY, title: "Training", customerStep: false, dependsOn: steps.map((s) => s.key) });
   }
   return steps;
@@ -421,7 +430,9 @@ export function onboardingSteps(a: OnboardingInput): OnboardingStepDef[] {
 
 // The step whose completion makes the account Live.
 export function liveStepKey(plan: CustomerPlan): string {
-  return plan === "seo" ? "seo_settings" : TRAINING_KEY;
+  if (plan === "seo") return "seo_settings";
+  if (plan === "review-collector") return "review_check";
+  return TRAINING_KEY;
 }
 
 // Steps an upgraded / changed account still needs (by key).
@@ -480,8 +491,8 @@ export const CUSTOMER_ITEM_LABEL: Record<string, string> = {
 // one (jobsForChain).
 export function jobsForAccount(a: Pick<CustomerAccount, "plan" | "blogsOn"> & { chainId?: string | null }): RecurringJob[] {
   const jobs: RecurringJob[] = [];
-  if (a.plan !== "seo") jobs.push("campaign");
-  if (a.plan !== "loyalty" && !a.chainId) jobs.push("gbp_report");
+  if (planHasLoyalty(a.plan)) jobs.push("campaign");
+  if (planHasSeo(a.plan) && !a.chainId) jobs.push("gbp_report");
   if (a.blogsOn) jobs.push("blog");
   return jobs;
 }
@@ -489,7 +500,7 @@ export function jobsForAccount(a: Pick<CustomerAccount, "plan" | "blogsOn"> & { 
 // Which recurring jobs a chain gets: one GBP report cycle for all its live
 // SEO / Combined outlets.
 export function jobsForChain(outlets: Pick<CustomerAccount, "plan" | "status">[]): RecurringJob[] {
-  return outlets.some((o) => o.status === "live" && o.plan !== "loyalty") ? ["gbp_report"] : [];
+  return outlets.some((o) => o.status === "live" && planHasSeo(o.plan)) ? ["gbp_report"] : [];
 }
 
 // Whether a job's cycles follow each other on a timer. Blog cycles don't:

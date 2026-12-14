@@ -136,12 +136,13 @@ export interface SalesNextAction {
   setAt: Date;
 }
 
-export type SalesDealPlan = "loyalty" | "seo" | "combined";
+export type SalesDealPlan = "loyalty" | "seo" | "combined" | "review-collector";
 
 export const SALES_DEAL_PLAN_LABEL: Record<SalesDealPlan, string> = {
   loyalty: "Loyalty",
   seo: "SEO",
   combined: "Combined",
+  "review-collector": "Review Collector",
 };
 
 export type SalesBillingCycle = "monthly" | "quarterly" | "half_yearly" | "annual";
